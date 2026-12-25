@@ -258,13 +258,13 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
                 AppInfo appInfo = mAppList.get(position);
-                if (appInfo.isAllow) {
-                    deleteAppInAllowList(appInfo.packageName);
-                } else {
-                    addAppInAllowList(appInfo.packageName);
+                boolean updated = appInfo.isAllow
+                        ? deleteAppInAllowList(appInfo.packageName)
+                        : addAppInAllowList(appInfo.packageName);
+                if (updated) {
+                    appInfo.isAllow = !appInfo.isAllow;
+                    appListAdapter.notifyDataSetChanged();
                 }
-                appInfo.isAllow = !appInfo.isAllow;
-                appListAdapter.notifyDataSetChanged();
             });
             return holder;
         }
@@ -316,17 +316,29 @@ public class MainActivity extends AppCompatActivity {
         return super.onCreateView(parent, name, context, attrs);
     }
 
-    private void addAppInAllowList(String packageName) {
-        this.allowList.add(packageName);
-        this.updateConfig();
+    private boolean addAppInAllowList(String packageName) {
+        boolean added = this.allowList.add(packageName);
+        if (this.updateConfig()) {
+            return true;
+        }
+        if (added) {
+            this.allowList.remove(packageName);
+        }
+        return false;
     }
 
-    private void deleteAppInAllowList(String packageName) {
-        this.allowList.remove(packageName);
-        this.updateConfig();
+    private boolean deleteAppInAllowList(String packageName) {
+        boolean removed = this.allowList.remove(packageName);
+        if (this.updateConfig()) {
+            return true;
+        }
+        if (removed) {
+            this.allowList.add(packageName);
+        }
+        return false;
     }
 
-    private void updateConfig() {
+    private boolean updateConfig() {
         try {
             SharedPreferences pref = getRemotePreferencesOrNull();
             if (pref == null) {
@@ -346,6 +358,7 @@ public class MainActivity extends AppCompatActivity {
                 throw new IllegalStateException(getString(R.string.error_config_write_failed));
             }
             this.sendBroadcast(new Intent("com.kooritea.fcmfix.update.config"));
+            return true;
         } catch (Throwable e) {
             Log.e("updateConfig", e.toString());
             new AlertDialog.Builder(this)
@@ -353,6 +366,7 @@ public class MainActivity extends AppCompatActivity {
                     .setMessage(e.getMessage())
                     .setPositiveButton(R.string.ok, (dialog, which) -> {})
                     .show();
+            return false;
         }
     }
 
@@ -388,27 +402,47 @@ public class MainActivity extends AppCompatActivity {
         int id = menuItem.getItemId();
         try {
             if (id == MENU_DISABLE_AUTO_CLEAN) {
-                this.config.put("disableAutoCleanNotification", !menuItem.isChecked());
-                this.updateConfig();
+                boolean prev = this.config.optBoolean("disableAutoCleanNotification", false);
+                boolean next = !menuItem.isChecked();
+                this.config.put("disableAutoCleanNotification", next);
+                if (!this.updateConfig()) {
+                    this.config.put("disableAutoCleanNotification", prev);
+                    this.config.put("allowList", new JSONArray(this.allowList));
+                }
                 return true;
             } else if (id == MENU_INCLUDE_ICEBOX) {
-                this.config.put("includeIceBoxDisableApp", !menuItem.isChecked());
-                this.updateConfig();
+                boolean prev = this.config.optBoolean("includeIceBoxDisableApp", false);
+                boolean next = !menuItem.isChecked();
+                this.config.put("includeIceBoxDisableApp", next);
+                if (!this.updateConfig()) {
+                    this.config.put("includeIceBoxDisableApp", prev);
+                    this.config.put("allowList", new JSONArray(this.allowList));
+                }
                 return true;
             } else if (id == MENU_EXEMPT_DOZE_STANDBY) {
-                this.config.put("exemptFromDozeAndStandby", !menuItem.isChecked());
-                this.updateConfig();
+                boolean prev = this.config.optBoolean("exemptFromDozeAndStandby", true);
+                boolean next = !menuItem.isChecked();
+                this.config.put("exemptFromDozeAndStandby", next);
+                if (!this.updateConfig()) {
+                    this.config.put("exemptFromDozeAndStandby", prev);
+                    this.config.put("allowList", new JSONArray(this.allowList));
+                }
                 return true;
             } else if (id == MENU_SELECT_ALL_FCM) {
                 if (appListAdapter != null) {
+                    Set<String> prevAllow = new HashSet<>(this.allowList);
                     for (AppInfo appInfo : appListAdapter.mAppList) {
                         if (appInfo.includeFcm) {
                             this.allowList.add(appInfo.packageName);
-                            appInfo.isAllow = true;
                         }
                     }
-                    this.updateConfig();
-                    appListAdapter.notifyDataSetChanged();
+                    if (this.updateConfig()) {
+                        appListAdapter.syncAllowList(this.allowList);
+                    } else {
+                        this.allowList.clear();
+                        this.allowList.addAll(prevAllow);
+                        this.config.put("allowList", new JSONArray(this.allowList));
+                    }
                 }
                 return true;
             } else if (id == MENU_OPEN_DIAGNOSTICS) {

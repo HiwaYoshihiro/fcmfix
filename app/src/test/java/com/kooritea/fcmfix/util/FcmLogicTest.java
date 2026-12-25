@@ -7,7 +7,9 @@ import org.junit.Test;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.Assert.assertArrayEquals;
@@ -178,5 +180,30 @@ public class FcmLogicTest {
         assertEquals(999, FcmLogic.normalizeUserId(999));
         assertEquals(0, FcmLogic.normalizeUserId(-1));
         assertEquals(0, FcmLogic.normalizeUserId(-2));
+    }
+
+    @Test
+    public void shouldRetryConfigLoad_enforcesCooldownAfterFailure() {
+        assertTrue(FcmLogic.shouldRetryConfigLoad(1_000L, -1L, 10_000L));
+        assertFalse(FcmLogic.shouldRetryConfigLoad(10_000L, 5_000L, 10_000L));
+        assertFalse(FcmLogic.shouldRetryConfigLoad(14_999L, 5_000L, 10_000L));
+        assertTrue(FcmLogic.shouldRetryConfigLoad(15_000L, 5_000L, 10_000L));
+        // Clock jumped backwards relative to recorded monotonic failure time: allow retry safely
+        assertTrue(FcmLogic.shouldRetryConfigLoad(4_000L, 5_000L, 10_000L));
+    }
+
+    @Test
+    public void resolvePackagesForUser_handlesOwnerDualAppAndAllUsers() {
+        Map<Integer, Set<String>> byUser = new HashMap<>();
+        byUser.put(0, new LinkedHashSet<>(Arrays.asList("tw.nekomimi.nekogram", "com.zing.zalo")));
+        byUser.put(999, Collections.singleton("com.whatsapp"));
+
+        assertEquals(Collections.emptySet(), FcmLogic.resolvePackagesForUser(null, 0));
+        assertEquals(Collections.singleton("com.whatsapp"), FcmLogic.resolvePackagesForUser(byUser, 999));
+        assertEquals(Collections.emptySet(), FcmLogic.resolvePackagesForUser(byUser, 10));
+        assertEquals(
+                new LinkedHashSet<>(Arrays.asList("tw.nekomimi.nekogram", "com.zing.zalo", "com.whatsapp")),
+                FcmLogic.resolvePackagesForUser(byUser, -1)
+        );
     }
 }

@@ -23,6 +23,7 @@ import com.kooritea.fcmfix.libxposed.XC_MethodHook;
 import com.kooritea.fcmfix.libxposed.XposedBridge;
 import com.kooritea.fcmfix.libxposed.XposedHelpers;
 import com.kooritea.fcmfix.util.FcmLogic;
+import com.kooritea.fcmfix.util.HyperOsHelper;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -31,6 +32,8 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import static android.content.Context.NOTIFICATION_SERVICE;
 
@@ -43,6 +46,13 @@ public abstract class XposedModule {
     private static final ConcurrentHashMap<String, Object> config = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Long> recentFcmWakes = new ConcurrentHashMap<>();
     private static final long RECENT_WAKE_WINDOW_MS = 20_000L;
+    private static final long CONFIG_RETRY_COOLDOWN_MS = 10_000L;
+    private static final Object CONFIG_LOCK = new Object();
+    private static final ExecutorService CONFIG_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "fcmfix-config");
+        t.setDaemon(true);
+        return t;
+    });
 
     @SuppressLint("StaticFieldLeak")
     protected static volatile Context context = null;
@@ -50,12 +60,14 @@ public abstract class XposedModule {
     private static volatile boolean isInitReceiver = false;
     public static volatile Boolean isBootComplete = false;
     private static volatile SharedPreferences cachedRemotePrefs = null;
+    private static volatile long lastConfigLoadFailureMs = -1L;
+    private static volatile boolean configLoadQueued = false;
     private static volatile boolean packageUidAsUserResolved = false;
     private static volatile Method getPackageUidAsUserMethod = null;
 
     // Keep strong reference so SharedPreferences does not GC the listener.
     private static final SharedPreferences.OnSharedPreferenceChangeListener remotePrefsListener =
-            (sharedPreferences, key) -> loadConfigSync();
+            (sharedPreferences, key) -> loadConfigAsync();
 
     protected XposedModule(final ClassLoader classLoader) {
         this.classLoader = classLoader;
@@ -195,14 +207,14 @@ public abstract class XposedModule {
             return true;
         }
         if (config.get("init") == null && isUserUnlockedSafe()) {
-            loadConfigSync();
+            scheduleConfigLoadIfDue();
         }
         return getAllowListSnapshot().contains(packageName);
     }
 
     protected boolean getBooleanConfig(String key, boolean defaultValue) {
         if (config.get("init") == null && isUserUnlockedSafe()) {
-            loadConfigSync();
+            scheduleConfigLoadIfDue();
         }
         if (config.get("init") == null) {
             return defaultValue;
@@ -211,46 +223,77 @@ public abstract class XposedModule {
         return value instanceof Boolean ? (Boolean) value : defaultValue;
     }
 
-    protected static synchronized void loadConfigSync() {
+    private static void scheduleConfigLoadIfDue() {
+        if (FcmLogic.shouldRetryConfigLoad(SystemClock.elapsedRealtime(), lastConfigLoadFailureMs, CONFIG_RETRY_COOLDOWN_MS)) {
+            loadConfigAsync();
+        }
+    }
+
+    protected static void loadConfigAsync() {
+        if (configLoadQueued) {
+            return;
+        }
+        configLoadQueued = true;
         try {
-            SharedPreferences remotePreferences = XposedBridge.getRemotePreferences("config");
-            if (remotePreferences == null) {
-                throw new IllegalStateException("remotePreferences 不可用");
-            }
-            if (remotePreferences != cachedRemotePrefs) {
+            CONFIG_EXECUTOR.execute(() -> {
                 try {
-                    remotePreferences.registerOnSharedPreferenceChangeListener(remotePrefsListener);
-                } catch (Throwable ignored) {
+                    loadConfigSync();
+                } finally {
+                    configLoadQueued = false;
                 }
-                cachedRemotePrefs = remotePreferences;
-            }
-            Set<String> rawAllow = remotePreferences.getStringSet("allowList", Collections.emptySet());
-            Set<String> snapshot = rawAllow == null
-                    ? Collections.emptySet()
-                    : Collections.unmodifiableSet(new HashSet<>(rawAllow));
-            allowList = snapshot;
-            if ("android".equals(getSelfPackageName())) {
-                printLog("[Modern Xposed API]onUpdateConfig allowList size: " + snapshot.size());
-            }
-            config.put("disableAutoCleanNotification", remotePreferences.getBoolean("disableAutoCleanNotification", false));
-            config.put("includeIceBoxDisableApp", remotePreferences.getBoolean("includeIceBoxDisableApp", false));
-            config.put("noResponseNotification", remotePreferences.getBoolean("noResponseNotification", false));
-            config.put("exemptFromDozeAndStandby", remotePreferences.getBoolean("exemptFromDozeAndStandby", true));
-            config.put("init", true);
-            for (XposedModule instance : instances) {
-                try {
-                    instance.onConfigUpdated(snapshot);
-                } catch (Throwable e) {
-                    printLog("onConfigUpdated error: " + e.getMessage());
-                }
-            }
+            });
         } catch (Throwable e) {
-            printLog("通过现代Xposed API读取配置失败: " + e.getMessage());
+            configLoadQueued = false;
+        }
+    }
+
+    protected static void loadConfigSync() {
+        Set<String> snapshot = null;
+        synchronized (CONFIG_LOCK) {
+            try {
+                SharedPreferences remotePreferences = XposedBridge.getRemotePreferences("config");
+                if (remotePreferences == null) {
+                    throw new IllegalStateException("remotePreferences 不可用");
+                }
+                if (remotePreferences != cachedRemotePrefs) {
+                    try {
+                        remotePreferences.registerOnSharedPreferenceChangeListener(remotePrefsListener);
+                    } catch (Throwable ignored) {
+                    }
+                    cachedRemotePrefs = remotePreferences;
+                }
+                Set<String> rawAllow = remotePreferences.getStringSet("allowList", Collections.emptySet());
+                snapshot = rawAllow == null
+                        ? Collections.emptySet()
+                        : Collections.unmodifiableSet(new HashSet<>(rawAllow));
+                allowList = snapshot;
+                if ("android".equals(getSelfPackageName())) {
+                    printLog("[Modern Xposed API]onUpdateConfig allowList size: " + snapshot.size());
+                }
+                config.put("disableAutoCleanNotification", remotePreferences.getBoolean("disableAutoCleanNotification", false));
+                config.put("includeIceBoxDisableApp", remotePreferences.getBoolean("includeIceBoxDisableApp", false));
+                config.put("noResponseNotification", remotePreferences.getBoolean("noResponseNotification", false));
+                config.put("exemptFromDozeAndStandby", remotePreferences.getBoolean("exemptFromDozeAndStandby", true));
+                config.put("init", true);
+                lastConfigLoadFailureMs = -1L;
+            } catch (Throwable e) {
+                lastConfigLoadFailureMs = SystemClock.elapsedRealtime();
+                printLog("通过现代Xposed API读取配置失败: " + e.getMessage());
+                return;
+            }
+        }
+        HyperOsHelper.clearUidCache();
+        for (XposedModule instance : instances) {
+            try {
+                instance.onConfigUpdated(snapshot);
+            } catch (Throwable e) {
+                printLog("onConfigUpdated error: " + e.getMessage());
+            }
         }
     }
 
     protected static void onUpdateConfig() {
-        loadConfigSync();
+        loadConfigAsync();
     }
 
     protected static void markRecentFcmWake(String packageName) {

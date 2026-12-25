@@ -3,9 +3,11 @@ package com.kooritea.fcmfix.util;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 public final class FcmLogic {
@@ -215,6 +217,31 @@ public final class FcmLogic {
 
     public static int normalizeUserId(int rawUserId) {
         return rawUserId >= 0 ? rawUserId : 0;
+    }
+
+    public static boolean shouldRetryConfigLoad(long nowMs, long lastFailureMs, long cooldownMs) {
+        if (lastFailureMs < 0) {
+            return true;
+        }
+        long elapsed = nowMs - lastFailureMs;
+        return elapsed < 0 || elapsed >= cooldownMs;
+    }
+
+    public static Set<String> resolvePackagesForUser(Map<Integer, Set<String>> byUser, int userId) {
+        if (byUser == null || byUser.isEmpty()) {
+            return Collections.emptySet();
+        }
+        if (userId < 0) {
+            Set<String> union = new LinkedHashSet<>();
+            for (Set<String> pkgs : byUser.values()) {
+                if (pkgs != null && !pkgs.isEmpty()) {
+                    union.addAll(pkgs);
+                }
+            }
+            return union.isEmpty() ? Collections.emptySet() : Collections.unmodifiableSet(union);
+        }
+        Set<String> pkgs = byUser.get(userId);
+        return (pkgs == null || pkgs.isEmpty()) ? Collections.emptySet() : pkgs;
     }
 
     private static boolean isIntent(Class<?> type) {

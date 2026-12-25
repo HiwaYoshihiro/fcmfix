@@ -30,7 +30,15 @@ public final class XposedBridge {
     }
 
     public static void log(String text) {
-        android.util.Log.i("fcmfix", text);
+        String safeText = text == null ? "null" : text;
+        Log.i("fcmfix", safeText);
+        XposedInterface xi = xposedInterface;
+        if (xi != null) {
+            try {
+                xi.log(Log.INFO, "fcmfix", safeText);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     public static SharedPreferences getRemotePreferences(String group) {

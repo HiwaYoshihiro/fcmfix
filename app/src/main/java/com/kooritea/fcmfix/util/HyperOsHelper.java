@@ -7,11 +7,13 @@ import com.kooritea.fcmfix.libxposed.XposedHelpers;
 import com.kooritea.fcmfix.xposed.XposedModule;
 
 import java.lang.reflect.Method;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class HyperOsHelper {
 
     private static final String GREEZE_INTERNAL_CLASS = "com.miui.server.greeze.GreezeManagerInternal";
     private static final int CALLER_SYSTEM = 1000;
+    private static final ConcurrentHashMap<String, Integer> cachedUids = new ConcurrentHashMap<>();
 
     private static volatile boolean resolved = false;
     private static volatile Method getInstanceMethod = null;
@@ -81,11 +83,26 @@ public final class HyperOsHelper {
         }
     }
 
+    public static void clearUidCache() {
+        cachedUids.clear();
+    }
+
     public static boolean thawForPackage(ClassLoader classLoader, Context ctx, String pkg, int rawUserId, String reason) {
         if (ctx == null || pkg == null || pkg.isEmpty()) {
             return false;
         }
-        int uid = XposedModule.getPackageUidForUser(ctx, pkg, rawUserId);
+        int userId = FcmLogic.normalizeUserId(rawUserId);
+        String key = userId + ":" + pkg;
+        Integer cached = cachedUids.get(key);
+        int uid;
+        if (cached != null) {
+            uid = cached;
+        } else {
+            uid = XposedModule.getPackageUidForUser(ctx, pkg, userId);
+            if (uid >= 10000) {
+                cachedUids.put(key, uid);
+            }
+        }
         return thawUidIfFrozen(classLoader, uid, reason);
     }
 }

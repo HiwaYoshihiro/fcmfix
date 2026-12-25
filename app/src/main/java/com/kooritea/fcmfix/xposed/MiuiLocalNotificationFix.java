@@ -38,6 +38,9 @@ public class MiuiLocalNotificationFix extends XposedModule  {
                 XposedBridge.hookMethod(targetMethod,new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam methodHookParam) {
+                        if(methodHookParam.hasThrowable()){
+                            return;
+                        }
                         if(methodHookParam.args != null && methodHookParam.args.length > 3 && methodHookParam.args[3] instanceof String && targetIsAllow((String)methodHookParam.args[3])){
                             methodHookParam.setResult("isAllowLocalNotification".equals(finalTargetMethod.getName()));
                         }

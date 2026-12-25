@@ -13,9 +13,14 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Dynamic in-memory exemption from App Standby demotion and Doze power-save checks
@@ -27,6 +32,12 @@ public class DozeStandbyFix extends XposedModule {
 
     private static volatile int[] cachedAllowAppIds = new int[0];
     private static volatile Set<Integer> cachedAllowAppIdSet = Collections.emptySet();
+    private static volatile Map<Integer, Set<String>> cachedAllowPkgsByUser = Collections.emptyMap();
+    private static final ExecutorService REBUILD_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "fcmfix-doze-ids");
+        t.setDaemon(true);
+        return t;
+    });
 
     private static volatile boolean userApiResolved = false;
     private static volatile Method getUserHandlesMethod = null;
@@ -52,7 +63,7 @@ public class DozeStandbyFix extends XposedModule {
         if (!isUserUnlockedSafe()) {
             return;
         }
-        rebuildAppIds(newAllowList);
+        REBUILD_EXECUTOR.execute(() -> rebuildAppIds(newAllowList));
     }
 
     private boolean isEnabled() {
@@ -64,10 +75,12 @@ public class DozeStandbyFix extends XposedModule {
         if (ctx == null || allowList == null || allowList.isEmpty()) {
             cachedAllowAppIds = new int[0];
             cachedAllowAppIdSet = Collections.emptySet();
+            cachedAllowPkgsByUser = Collections.emptyMap();
             return;
         }
         List<Integer> userIds = queryUserIds(ctx);
         Set<Integer> appIdSet = new HashSet<>();
+        Map<Integer, Set<String>> pkgsByUser = new HashMap<>();
         for (String pkg : allowList) {
             if (pkg == null || pkg.isEmpty()) {
                 continue;
@@ -76,8 +89,13 @@ public class DozeStandbyFix extends XposedModule {
                 int uid = getPackageUidForUser(ctx, pkg, userId);
                 if (uid >= 0) {
                     appIdSet.add(extractAppId(uid));
+                    pkgsByUser.computeIfAbsent(userId, k -> new LinkedHashSet<>()).add(pkg);
                 }
             }
+        }
+        Map<Integer, Set<String>> immutableByUser = new HashMap<>(pkgsByUser.size());
+        for (Map.Entry<Integer, Set<String>> entry : pkgsByUser.entrySet()) {
+            immutableByUser.put(entry.getKey(), Collections.unmodifiableSet(entry.getValue()));
         }
         int[] appIds = new int[appIdSet.size()];
         int i = 0;
@@ -87,7 +105,8 @@ public class DozeStandbyFix extends XposedModule {
         Arrays.sort(appIds);
         cachedAllowAppIds = appIds;
         cachedAllowAppIdSet = Collections.unmodifiableSet(appIdSet);
-        printLog("DozeStandbyFix updated appIds count=" + appIds.length);
+        cachedAllowPkgsByUser = Collections.unmodifiableMap(immutableByUser);
+        printLog("DozeStandbyFix updated appIds count=" + appIds.length + " users=" + immutableByUser.keySet());
     }
 
     private static void resolveUserApis() {
@@ -197,7 +216,7 @@ public class DozeStandbyFix extends XposedModule {
                 new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        if (!isEnabled() || param.args == null || param.args.length < 1 || !(param.args[0] instanceof String)) {
+                        if (param.hasThrowable() || !isEnabled() || param.args == null || param.args.length < 1 || !(param.args[0] instanceof String)) {
                             return;
                         }
                         Object res = param.getResult();
@@ -275,7 +294,7 @@ public class DozeStandbyFix extends XposedModule {
         XC_MethodHook mergeStringsUncheckedHook = new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
-                if (!isEnabled()) {
+                if (param.hasThrowable() || !isEnabled()) {
                     return;
                 }
                 Set<String> snapshot = getAllowListSnapshot();
@@ -292,26 +311,16 @@ public class DozeStandbyFix extends XposedModule {
         };
         // getFullPowerWhitelistInternal(callingUid, callingUserId) delegates to Unchecked and applies filterAppAccess.
         tryHookExact(clazz, "getFullPowerWhitelistInternalUnchecked", new Class<?>[]{}, mergeStringsUncheckedHook);
-        // getFullPowerWhitelistExceptIdleInternal(callingUid, callingUserId) reads maps directly.
+        // getFullPowerWhitelistExceptIdleInternal(callingUid, callingUserId) reads maps directly; use precomputed per-user map.
         tryHookExact(clazz, "getFullPowerWhitelistExceptIdleInternal", new Class<?>[]{int.class, int.class}, new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
-                if (!isEnabled()) {
+                if (param.hasThrowable() || !isEnabled()) {
                     return;
                 }
-                Set<String> snapshot = getAllowListSnapshot();
-                if (snapshot.isEmpty()) {
-                    return;
-                }
-                Context ctx = context;
                 int callingUserId = (param.args != null && param.args.length >= 2 && param.args[1] instanceof Integer)
-                        ? FcmLogic.normalizeUserId((Integer) param.args[1]) : 0;
-                List<String> installed = new ArrayList<>(snapshot.size());
-                for (String pkg : snapshot) {
-                    if (ctx == null || getPackageUidForUser(ctx, pkg, callingUserId) >= 0) {
-                        installed.add(pkg);
-                    }
-                }
+                        ? (Integer) param.args[1] : 0;
+                Set<String> installed = FcmLogic.resolvePackagesForUser(cachedAllowPkgsByUser, callingUserId);
                 if (installed.isEmpty()) {
                     return;
                 }
@@ -327,7 +336,7 @@ public class DozeStandbyFix extends XposedModule {
         XC_MethodHook mergeAppIdsHook = new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
-                if (!isEnabled()) {
+                if (param.hasThrowable() || !isEnabled()) {
                     return;
                 }
                 int[] additions = cachedAllowAppIds;

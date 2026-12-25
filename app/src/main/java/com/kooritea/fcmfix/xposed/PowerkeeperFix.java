@@ -46,6 +46,9 @@ public class PowerkeeperFix extends XposedModule {
             XposedUtils.findAndHookMethod(misc, "getBoolean", 3, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam methodHookParam) {
+                    if (methodHookParam.hasThrowable()) {
+                        return;
+                    }
                     if (methodHookParam.args != null && methodHookParam.args.length >= 2 && "gms_control".equals(methodHookParam.args[1])) {
                         printLog("Success: PowerKeeper GMS Limitation bypassed.", true);
                         methodHookParam.setResult(false);
