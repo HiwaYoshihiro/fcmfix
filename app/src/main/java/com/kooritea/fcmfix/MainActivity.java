@@ -55,8 +55,10 @@ public class MainActivity extends AppCompatActivity {
     private static final int MENU_EXEMPT_DOZE_STANDBY = 3;
     private static final int MENU_SELECT_ALL_FCM = 4;
     private static final int MENU_OPEN_DIAGNOSTICS = 5;
+    private static final int MENU_CHECK_UPDATES = 6;
 
     private AppListAdapter appListAdapter;
+    private UpdateChecker updateChecker;
     private static XposedService xposedService;
     Set<String> allowList = new HashSet<>();
     JSONObject config = new JSONObject();
@@ -290,6 +292,7 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
         ensureDefaultConfigValues();
+        updateChecker = new UpdateChecker(this);
         RecyclerView recyclerView = findViewById(R.id.recycler_view);
         recyclerView.setLayoutManager(new LinearLayoutManager(this));
 
@@ -308,6 +311,22 @@ public class MainActivity extends AppCompatActivity {
             findViewById(R.id.progress_bar).setVisibility(View.GONE);
             recyclerView.setVisibility(View.VISIBLE);
         }, 1000);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (updateChecker != null) {
+            updateChecker.onResume();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (updateChecker != null) {
+            updateChecker.onDestroy();
+        }
+        super.onDestroy();
     }
 
     @Nullable
@@ -377,6 +396,7 @@ public class MainActivity extends AppCompatActivity {
         menu.add(Menu.NONE, MENU_EXEMPT_DOZE_STANDBY, Menu.NONE, R.string.menu_exempt_doze_standby).setCheckable(true);
         menu.add(Menu.NONE, MENU_SELECT_ALL_FCM, Menu.NONE, R.string.menu_select_all_fcm);
         menu.add(Menu.NONE, MENU_OPEN_DIAGNOSTICS, Menu.NONE, R.string.menu_open_fcm_diagnostics);
+        menu.add(Menu.NONE, MENU_CHECK_UPDATES, Menu.NONE, R.string.menu_check_updates);
         return true;
     }
 
@@ -451,6 +471,11 @@ public class MainActivity extends AppCompatActivity {
                 intent.setPackage("com.google.android.gms");
                 intent.setComponent(new ComponentName("com.google.android.gms", "com.google.android.gms.gcm.GcmDiagnostics"));
                 startActivity(intent);
+                return true;
+            } else if (id == MENU_CHECK_UPDATES) {
+                if (updateChecker != null) {
+                    updateChecker.checkForUpdates();
+                }
                 return true;
             }
         } catch (JSONException e) {

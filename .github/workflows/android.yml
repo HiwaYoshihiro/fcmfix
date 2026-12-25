@@ -3,8 +3,12 @@ name: Android CI
 on:
   push:
     branches: [ "master" ]
+    tags: [ "v*" ]
   pull_request:
     branches: [ "master" ]
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -25,12 +29,56 @@ jobs:
     - name: Retrieve version metadata
       run: |
         VERSION_CODE=$(grep -oE 'versionCode[[:space:]]+[0-9]+' app/build.gradle | grep -oE '[0-9]+')
-        VERSION_NAME=$(grep -oE 'versionName[[:space:]]+"[^"]+"' app/build.gradle | cut -d'"' -f2)
+        BASE_VERSION=$(grep -oE 'versionName[[:space:]]+"[^"]+"' app/build.gradle | cut -d'"' -f2)
+        if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+          VERSION_NAME="${GITHUB_REF_NAME#v}"
+        else
+          VERSION_NAME="${BASE_VERSION}_$(echo "${GITHUB_SHA}" | head -c 7)"
+        fi
         echo "VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
-        echo "VERSION_NAME=${VERSION_NAME}_$(echo "${GITHUB_SHA}" | head -c 7)" >> "$GITHUB_ENV"
+        echo "VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+
+    - name: Decode release keystore if secrets are available
+      id: keystore
+      env:
+        SIGNINGKEYBASE64: ${{ secrets.SIGNINGKEYBASE64 }}
+      run: |
+        if [ -n "${SIGNINGKEYBASE64}" ]; then
+          printf '%s' "${SIGNINGKEYBASE64}" | base64 -d > "${RUNNER_TEMP}/fcmfix-release.jks"
+          echo "FCMFIX_KEYSTORE_PATH=${RUNNER_TEMP}/fcmfix-release.jks" >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "signed=false" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Run unit tests and build APKs
+      env:
+        FCMFIX_KEYSTORE_PASSWORD: ${{ secrets.KEYSTOREPASSWORD }}
+        FCMFIX_KEY_ALIAS: ${{ secrets.ALIAS }}
+        FCMFIX_KEY_PASSWORD: ${{ secrets.KEYPASSWORD }}
       run: ./gradlew testDebugUnitTest assembleDebug assembleRelease
+
+    - name: Prepare release APK
+      id: apk
+      run: |
+        if [ "${{ steps.keystore.outputs.signed }}" = "true" ]; then
+          SRC="app/build/outputs/apk/release/app-release.apk"
+          BUILD_TOOLS_DIR=$(ls -1 /usr/local/lib/android/sdk/build-tools | sort -V | tail -n 1)
+          "/usr/local/lib/android/sdk/build-tools/${BUILD_TOOLS_DIR}/apksigner" verify --print-certs "${SRC}"
+          DEST="fcmfix-${VERSION_NAME}-a17-hyperos4.apk"
+          echo "artifact_name=fcmfix-release-signed" >> "$GITHUB_OUTPUT"
+        else
+          SRC="app/build/outputs/apk/release/app-release-unsigned.apk"
+          DEST="fcmfix-${VERSION_NAME}-unsigned.apk"
+          echo "artifact_name=fcmfix-release-unsigned" >> "$GITHUB_OUTPUT"
+        fi
+        cp "${SRC}" "${RUNNER_TEMP}/${DEST}"
+        echo "artifact_path=${RUNNER_TEMP}/${DEST}" >> "$GITHUB_OUTPUT"
+        sha256sum "${RUNNER_TEMP}/${DEST}"
+
+    - name: Clean up temporary keystore
+      if: always()
+      run: rm -f "${RUNNER_TEMP}/fcmfix-release.jks"
 
     - name: Upload debug APK artifact
       uses: actions/upload-artifact@v4
@@ -38,8 +86,29 @@ jobs:
         name: fcmfix-debug
         path: app/build/outputs/apk/debug/app-debug.apk
 
-    - name: Upload unsigned release APK artifact
+    - name: Upload release APK artifact
       uses: actions/upload-artifact@v4
       with:
-        name: fcmfix-release-unsigned
-        path: app/build/outputs/apk/release/app-release-unsigned.apk
+        name: ${{ steps.apk.outputs.artifact_name }}
+        path: ${{ steps.apk.outputs.artifact_path }}
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - name: Download signed release APK
+      uses: actions/download-artifact@v4
+      with:
+        name: fcmfix-release-signed
+        path: release-assets
+
+    - name: Publish GitHub Release
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: ${{ github.ref_name }}
+        name: "fcmfix ${{ github.ref_name }} (Android 17 / HyperOS 4.0)"
+        generate_release_notes: true
+        files: release-assets/*.apk

@@ -1,5 +1,16 @@
 apply plugin: 'com.android.application'
 
+def releaseKeystoreProperties = new Properties()
+def releaseKeystorePropsFile = rootProject.file("keystore.properties")
+if (releaseKeystorePropsFile.exists()) {
+    releaseKeystorePropsFile.withInputStream { releaseKeystoreProperties.load(it) }
+}
+def releaseStorePath = System.getenv("FCMFIX_KEYSTORE_PATH") ?: releaseKeystoreProperties.getProperty("storeFile")
+def releaseStorePassword = System.getenv("FCMFIX_KEYSTORE_PASSWORD") ?: releaseKeystoreProperties.getProperty("storePassword")
+def releaseKeyAlias = System.getenv("FCMFIX_KEY_ALIAS") ?: releaseKeystoreProperties.getProperty("keyAlias")
+def releaseKeyPassword = System.getenv("FCMFIX_KEY_PASSWORD") ?: releaseKeystoreProperties.getProperty("keyPassword")
+def hasReleaseSigning = releaseStorePath && file(releaseStorePath).exists() && releaseStorePassword && releaseKeyAlias && releaseKeyPassword
+
 android {
     namespace = "com.kooritea.fcmfix"
     compileSdkVersion 36
@@ -8,16 +19,33 @@ android {
         applicationId "com.kooritea.fcmfix"
         minSdkVersion 29
         targetSdkVersion 34
-        versionCode 54
-        versionName "0.8.0"
+        versionCode 55
+        versionName "0.8.1"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile file(releaseStorePath)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
         }
     }
     compileOptions {
