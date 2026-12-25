@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">fcmfix</string>
+    <string name="include_fcm">包含 FCM</string>
+    <string name="menu_disable_auto_clean_notification">阻止应用停止时自动清除通知</string>
+    <string name="menu_include_icebox_disable_app">允许唤醒被冰箱冻结的应用</string>
+    <string name="menu_exempt_doze_standby">豁免 Doze 与应用待机限制</string>
+    <string name="menu_select_all_fcm">全选包含 FCM 的应用</string>
+    <string name="menu_open_fcm_diagnostics">打开 FCM Diagnostics</string>
+    <string name="dialog_app_list_permission_title">请在系统设置中授予读取应用列表权限</string>
+    <string name="dialog_app_list_permission_message">请在系统设置中允许读取应用列表后重试。</string>
+    <string name="dialog_update_config_failed_title">更新配置文件失败</string>
+    <string name="error_xposed_service_unavailable">XposedService 未连接，无法写入远程配置</string>
+    <string name="error_config_write_failed">配置写入失败</string>
+    <string name="ok">确定</string>
+</resources>

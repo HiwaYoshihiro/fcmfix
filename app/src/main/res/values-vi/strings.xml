@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">fcmfix</string>
+    <string name="include_fcm">Có FCM</string>
+    <string name="menu_disable_auto_clean_notification">Giữ thông báo khi ứng dụng bị dừng</string>
+    <string name="menu_include_icebox_disable_app">Cho phép đánh thức ứng dụng bị đóng băng (IceBox)</string>
+    <string name="menu_exempt_doze_standby">Miễn giới hạn Doze &amp; Standby cho app đã chọn</string>
+    <string name="menu_select_all_fcm">Chọn tất cả ứng dụng có FCM</string>
+    <string name="menu_open_fcm_diagnostics">Mở FCM Diagnostics</string>
+    <string name="dialog_app_list_permission_title">Vui lòng cấp quyền đọc danh sách ứng dụng</string>
+    <string name="dialog_app_list_permission_message">Hãy cấp quyền đọc danh sách ứng dụng trong cài đặt hệ thống rồi thử lại.</string>
+    <string name="dialog_update_config_failed_title">Cập nhật cấu hình thất bại</string>
+    <string name="error_xposed_service_unavailable">Chưa kết nối XposedService, không thể ghi cấu hình từ xa.</string>
+    <string name="error_config_write_failed">Ghi cấu hình thất bại.</string>
+    <string name="ok">OK</string>
+</resources>
