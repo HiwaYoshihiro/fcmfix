@@ -7,6 +7,7 @@ import java.lang.reflect.Method;
 import com.kooritea.fcmfix.libxposed.XC_MethodHook;
 import com.kooritea.fcmfix.libxposed.XposedBridge;
 import com.kooritea.fcmfix.libxposed.XposedHelpers;
+import com.kooritea.fcmfix.util.FcmLogic;
 
 public class KeepNotification extends XposedModule{
 
@@ -69,16 +70,25 @@ public class KeepNotification extends XposedModule{
             if(pkg_args_index == 0 || reason_args_index == 0){
                 throw new NoSuchMethodError();
             }
+            if(!FcmLogic.isValidKeepNotificationSignature(targetMethod.getParameterTypes(), pkg_args_index, reason_args_index)){
+                printLog("KeepNotification signature mismatch for cancelAllNotificationsInt; skipped");
+                return;
+            }
             int finalPkg_args_index = pkg_args_index;
             int finalReason_args_index = reason_args_index;
             XposedBridge.hookMethod(targetMethod,new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    if(!isBootComplete){
+                    if(!isBootComplete || param.args == null || finalReason_args_index >= param.args.length){
                         return;
                     }
-                    if(getBooleanConfig("disableAutoCleanNotification",false) && targetIsAllow((String) param.args[finalPkg_args_index])){
-                        int reason = (int)param.args[finalReason_args_index];
+                    Object pkgObj = param.args[finalPkg_args_index];
+                    Object reasonObj = param.args[finalReason_args_index];
+                    if(!(pkgObj instanceof String) || !(reasonObj instanceof Integer)){
+                        return;
+                    }
+                    if(getBooleanConfig("disableAutoCleanNotification",false) && targetIsAllow((String) pkgObj)){
+                        int reason = (int) reasonObj;
                         if(reason == NotificationListenerService.REASON_PACKAGE_CHANGED){
                             param.setResult(null);
                         }

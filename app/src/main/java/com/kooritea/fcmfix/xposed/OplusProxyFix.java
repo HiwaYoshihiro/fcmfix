@@ -17,6 +17,11 @@ public class OplusProxyFix extends XposedModule {
 
     public OplusProxyFix(ClassLoader classLoader) {
         super(classLoader);
+        if (XposedHelpers.findClassIfExists("com.android.server.power.OplusProxyWakeLock", classLoader) == null
+                && XposedHelpers.findClassIfExists("com.android.server.am.OplusProxyBroadcast", classLoader) == null) {
+            printLog("Oplus proxy classes absent; skipping OplusProxyFix");
+            return;
+        }
         try{
             this.startHookOplusProxyWakeLock();
             this.startHookOplusProxyBroadcast();

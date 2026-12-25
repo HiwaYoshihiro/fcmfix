@@ -2,202 +2,315 @@ package com.kooritea.fcmfix.xposed;
 
 import android.content.Intent;
 
+import com.kooritea.fcmfix.libxposed.XC_MethodHook;
+import com.kooritea.fcmfix.libxposed.XposedBridge;
+import com.kooritea.fcmfix.libxposed.XposedHelpers;
+import com.kooritea.fcmfix.util.HyperOsHelper;
 import com.kooritea.fcmfix.util.XposedUtils;
 
 import java.lang.reflect.Method;
 
-import com.kooritea.fcmfix.libxposed.XC_MethodHook;
-import com.kooritea.fcmfix.libxposed.XposedBridge;
-import com.kooritea.fcmfix.libxposed.XposedHelpers;
-
 public class AutoStartFix extends XposedModule {
-    private final String FCM_RECEIVE = ".android.c2dm.intent.RECEIVE";
 
-    public AutoStartFix(ClassLoader classLoader){
+    public AutoStartFix(ClassLoader classLoader) {
         super(classLoader);
-        try{
+        try {
             this.startHook();
             this.startHookRemovePowerPolicy();
-        }catch (Throwable e) {
+        } catch (Throwable e) {
             printLog("hook error AutoStartFix:" + e.getMessage());
         }
     }
 
-    protected void startHook(){
-        try{
-            // miui12
-            Class<?> BroadcastQueueInjector = XposedHelpers.findClass("com.android.server.am.BroadcastQueueInjector",classLoader);
-            XposedUtils.findAndHookMethodAnyParam(BroadcastQueueInjector,"checkApplicationAutoStart",new XC_MethodHook() {
+    protected void startHook() {
+        hookMiui12AutoStart();
+        hookMiui13AutoStart();
+        hookHyperOsBroadcastQueue();
+        hookAutoStartManagerService();
+        hookSmartPowerBroadcast();
+        hookOplusAppStartup();
+    }
+
+    private void hookMiui12AutoStart() {
+        try {
+            Class<?> BroadcastQueueInjector = XposedHelpers.findClassIfExists("com.android.server.am.BroadcastQueueInjector", classLoader);
+            if (BroadcastQueueInjector == null) {
+                return;
+            }
+            Method method = XposedUtils.tryFindMethodMostParam(BroadcastQueueInjector, "checkApplicationAutoStart");
+            if (method == null) {
+                return;
+            }
+            XposedBridge.hookMethod(method, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam methodHookParam) {
-                    Intent intent = (Intent) XposedHelpers.getObjectField(methodHookParam.args[2], "intent");
-                    if(isFCMIntent(intent)){
-                        String target = intent.getComponent() == null ? intent.getPackage() : intent.getComponent().getPackageName();
-                        if(targetIsAllow(target)){
-                            XposedHelpers.callStaticMethod(BroadcastQueueInjector,"checkAbnormalBroadcastInQueueLocked", methodHookParam.args[1], methodHookParam.args[0]);
+                    if (methodHookParam.args == null || methodHookParam.args.length < 3 || methodHookParam.args[2] == null) {
+                        return;
+                    }
+                    Object intentObj = XposedHelpers.getObjectField(methodHookParam.args[2], "intent");
+                    if (!(intentObj instanceof Intent)) {
+                        return;
+                    }
+                    Intent intent = (Intent) intentObj;
+                    if (isFCMIntent(intent)) {
+                        String target = extractTarget(intent);
+                        if (targetIsAllow(target)) {
+                            XposedHelpers.callStaticMethod(BroadcastQueueInjector, "checkAbnormalBroadcastInQueueLocked", methodHookParam.args[1], methodHookParam.args[0]);
+                            markRecentFcmWake(target);
                             printLog("Allow Auto Start: " + target, true);
                             methodHookParam.setResult(true);
                         }
                     }
                 }
             });
-        }catch (XposedHelpers.ClassNotFoundError | NoSuchMethodError  e){
-            printLog("No Such Method com.android.server.am.BroadcastQueueInjector.checkApplicationAutoStart");
+        } catch (Throwable e) {
+            printLog("BroadcastQueueInjector.checkApplicationAutoStart absent; skipped");
         }
-        try{
-            // miui13
-            Class<?> BroadcastQueueImpl = XposedHelpers.findClass("com.android.server.am.BroadcastQueueImpl",classLoader);
-            XposedUtils.findAndHookMethodAnyParam(BroadcastQueueImpl,"checkApplicationAutoStart",new XC_MethodHook() {
+    }
+
+    private void hookMiui13AutoStart() {
+        try {
+            Class<?> BroadcastQueueImpl = XposedHelpers.findClassIfExists("com.android.server.am.BroadcastQueueImpl", classLoader);
+            if (BroadcastQueueImpl == null) {
+                return;
+            }
+            Method method = XposedUtils.tryFindMethodMostParam(BroadcastQueueImpl, "checkApplicationAutoStart");
+            if (method == null) {
+                return;
+            }
+            XposedBridge.hookMethod(method, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam methodHookParam) {
-                    Intent intent = (Intent) XposedHelpers.getObjectField(methodHookParam.args[1], "intent");
-                    if(isFCMIntent(intent)){
-                        String target = intent.getComponent() == null ? intent.getPackage() : intent.getComponent().getPackageName();
-                        if(targetIsAllow(target)){
+                    if (methodHookParam.args == null || methodHookParam.args.length < 2 || methodHookParam.args[1] == null) {
+                        return;
+                    }
+                    Object intentObj = XposedHelpers.getObjectField(methodHookParam.args[1], "intent");
+                    if (!(intentObj instanceof Intent)) {
+                        return;
+                    }
+                    Intent intent = (Intent) intentObj;
+                    if (isFCMIntent(intent)) {
+                        String target = extractTarget(intent);
+                        if (targetIsAllow(target)) {
                             XposedHelpers.callMethod(methodHookParam.thisObject, "checkAbnormalBroadcastInQueueLocked", methodHookParam.args[0]);
+                            markRecentFcmWake(target);
                             printLog("Allow Auto Start: " + target, true);
                             methodHookParam.setResult(true);
                         }
                     }
                 }
             });
-        }catch (XposedHelpers.ClassNotFoundError | NoSuchMethodError  e){
-            printLog("No Such Method com.android.server.am.BroadcastQueueImpl.checkApplicationAutoStart");
+        } catch (Throwable e) {
+            printLog("BroadcastQueueImpl.checkApplicationAutoStart absent; skipped");
+        }
+    }
+
+    private void hookHyperOsBroadcastQueue() {
+        Class<?> stubImpl = XposedHelpers.findClassIfExists("com.android.server.am.BroadcastQueueModernStubImpl", classLoader);
+        if (stubImpl == null) {
+            printLog("BroadcastQueueModernStubImpl absent; skipped");
+            return;
+        }
+        try {
+            Method checkAutoStart = XposedUtils.tryFindMethodMostParam(stubImpl, "checkApplicationAutoStart");
+            if (checkAutoStart != null) {
+                printLog("start hook com.android.server.am.BroadcastQueueModernStubImpl.checkApplicationAutoStart");
+                XposedBridge.hookMethod(checkAutoStart, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam methodHookParam) {
+                        if (!isUserUnlockedSafe() || methodHookParam.args == null || methodHookParam.args.length < 3 || methodHookParam.args[1] == null) {
+                            return;
+                        }
+                        Intent intent = getBroadcastRecordIntent(methodHookParam.args[1]);
+                        if (!isFCMIntent(intent)) {
+                            return;
+                        }
+                        String target = extractTarget(intent);
+                        if (targetIsAllow(target)) {
+                            markRecentFcmWake(target);
+                            printLog("[" + intent.getAction() + "]checkApplicationAutoStart package_name: " + target, true);
+                            methodHookParam.setResult(true);
+                        }
+                    }
+                });
+            }
+        } catch (Throwable e) {
+            printLog("hook error checkApplicationAutoStart: " + e.getMessage());
         }
 
-        try{
-            // hyperos
-            Class<?> BroadcastQueueImpl = XposedHelpers.findClass("com.android.server.am.BroadcastQueueModernStubImpl",classLoader);
-            printLog("[fcmfix] start hook com.android.server.am.BroadcastQueueModernStubImpl.checkApplicationAutoStart");
-            XposedUtils.findAndHookMethodAnyParam(BroadcastQueueImpl,"checkApplicationAutoStart", new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam methodHookParam) {
-                    Intent intent = (Intent) XposedHelpers.getObjectField(methodHookParam.args[1], "intent");
-                    String target = intent.getComponent() == null ? intent.getPackage() : intent.getComponent().getPackageName();
-                    if (targetIsAllow(target)) {
-                        // 无日志，先放了
-                        printLog("[" + intent.getAction() + "]checkApplicationAutoStart package_name: " + target, true);
-                        methodHookParam.setResult(true);
-//                        if(isFCMIntent(intent)){
-//                            printLog("checkApplicationAutoStart package_name: " + target, true);
-//                            methodHookParam.setResult(true);
-//                        }else{
-//                            printLog("[skip][" + intent.getAction() + "]checkApplicationAutoStart package_name: " + target, true);
-//                        }
-
-                    }
-                }
-            });
-
-            printLog("[fcmfix] start hook com.android.server.am.BroadcastQueueModernStubImpl.checkReceiverIfRestricted");
-            XposedUtils.findAndHookMethodAnyParam(BroadcastQueueImpl,"checkReceiverIfRestricted", new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam methodHookParam) {
-                    Intent intent = (Intent) XposedHelpers.getObjectField(methodHookParam.args[1], "intent");
-                    String target = intent.getComponent() == null ? intent.getPackage() : intent.getComponent().getPackageName();
-                    if(targetIsAllow(target)){
-                        if(isFCMIntent(intent)){
+        try {
+            Method checkRestricted = XposedUtils.tryFindMethodMostParam(stubImpl, "checkReceiverIfRestricted");
+            if (checkRestricted != null) {
+                printLog("start hook com.android.server.am.BroadcastQueueModernStubImpl.checkReceiverIfRestricted");
+                XposedBridge.hookMethod(checkRestricted, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam methodHookParam) {
+                        if (!isUserUnlockedSafe() || methodHookParam.args == null || methodHookParam.args.length < 3 || methodHookParam.args[1] == null || methodHookParam.args[2] == null) {
+                            return;
+                        }
+                        Intent intent = getBroadcastRecordIntent(methodHookParam.args[1]);
+                        if (!isFCMIntent(intent)) {
+                            return;
+                        }
+                        String target = extractTarget(intent);
+                        if (targetIsAllow(target)) {
+                            try {
+                                Object uidObj = XposedHelpers.getObjectField(methodHookParam.args[2], "uid");
+                                if (uidObj instanceof Integer) {
+                                    HyperOsHelper.thawUidIfFrozen(classLoader, (Integer) uidObj, "fcmfix");
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                            markRecentFcmWake(target);
                             printLog("BroadcastQueueModernStubImpl.checkReceiverIfRestricted package_name: " + target, true);
                             methodHookParam.setResult(false);
                         }
                     }
-                }
-            });
-        }catch (XposedHelpers.ClassNotFoundError | NoSuchMethodError  e){
-            printLog("No Such class com.android.server.am.BroadcastQueueModernStubImpl");
+                });
+            }
+        } catch (Throwable e) {
+            printLog("hook error checkReceiverIfRestricted: " + e.getMessage());
         }
+    }
 
+    private void hookAutoStartManagerService() {
+        Class<?> autoStartClass = XposedHelpers.findClassIfExists("com.android.server.am.AutoStartManagerServiceStubImpl", classLoader);
+        if (autoStartClass == null) {
+            printLog("AutoStartManagerServiceStubImpl absent; skipped");
+            return;
+        }
         try {
-            Class<?> AutoStartManagerServiceStubImpl = XposedHelpers.findClass("com.android.server.am.AutoStartManagerServiceStubImpl", classLoader);
             XC_MethodHook methodHook = new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam methodHookParam) {
-                    Intent intent = (Intent) methodHookParam.args[1];
-                    String target = intent.getComponent().getPackageName();
-                    if(targetIsAllow(target)) {
-                        // 拿不到action，先放了
+                    if (!isUserUnlockedSafe() || methodHookParam.args == null || methodHookParam.args.length < 2) {
+                        return;
+                    }
+                    Object intentObj = methodHookParam.args[1];
+                    if (!(intentObj instanceof Intent)) {
+                        return;
+                    }
+                    Intent intent = (Intent) intentObj;
+                    String target = extractTarget(intent);
+                    if (targetIsAllow(target) && (isFCMIntent(intent) || isRecentFcmWake(target))) {
                         printLog("[" + intent.getAction() + "]AutoStartManagerServiceStubImpl.isAllowStartService package_name: " + target, true);
                         methodHookParam.setResult(true);
-//                        if(isFCMIntent(intent)){
-//                            printLog("AutoStartManagerServiceStubImpl.isAllowStartService package_name: " + target, true);
-//                            methodHookParam.setResult(true);
-//                        }else{
-//                            printLog("[skip][" + intent.getAction() + "]AutoStartManagerServiceStubImpl.isAllowStartService package_name: " + target, true);
-//                        }
                     }
                 }
             };
 
-            printLog("[fcmfix] start hook com.android.server.am.AutoStartManagerServiceStubImpl.isAllowStartService");
-            XC_MethodHook.Unhook unhook1 = XposedUtils.tryFindAndHookMethod(AutoStartManagerServiceStubImpl, "isAllowStartService", 3, methodHook);
-            XC_MethodHook.Unhook unhook2 = XposedUtils.tryFindAndHookMethod(AutoStartManagerServiceStubImpl, "isAllowStartService", 4, methodHook);
-            if(unhook1 == null && unhook2 == null){
-                throw new NoSuchMethodError();
+            // 3-arg overload delegates to 4-arg on HyperOS 4.0; hook 4-arg only when present.
+            XC_MethodHook.Unhook unhook4 = XposedUtils.tryFindAndHookMethod(autoStartClass, "isAllowStartService", 4, methodHook);
+            if (unhook4 != null) {
+                printLog("start hook AutoStartManagerServiceStubImpl.isAllowStartService(4)");
+            } else {
+                XC_MethodHook.Unhook unhook3 = XposedUtils.tryFindAndHookMethod(autoStartClass, "isAllowStartService", 3, methodHook);
+                if (unhook3 != null) {
+                    printLog("start hook AutoStartManagerServiceStubImpl.isAllowStartService(3)");
+                } else {
+                    printLog("AutoStartManagerServiceStubImpl.isAllowStartService absent; skipped");
+                }
             }
-        } catch (XposedHelpers.ClassNotFoundError | NoSuchMethodError  e){
-            printLog("No Such Class com.android.server.am.AutoStartManagerServiceStubImpl.isAllowStartService");
-        }
-
-        try {
-            Class<?> SmartPowerService = XposedHelpers.findClass("com.android.server.am.SmartPowerService", classLoader);
-
-            printLog("[fcmfix] start hook com.android.server.am.SmartPowerService.shouldInterceptBroadcast");
-            XposedUtils.findAndHookMethodAnyParam(SmartPowerService, "shouldInterceptBroadcast", new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam methodHookParam) {
-                    Intent intent = (Intent) XposedHelpers.getObjectField(methodHookParam.args[1], "intent");
-                    String target = intent.getComponent() == null ? intent.getPackage() : intent.getComponent().getPackageName();
-                    if(targetIsAllow(target)) {
-                        if(isFCMIntent(intent)){
-                            printLog("SmartPowerService.shouldInterceptBroadcast package_name: " + target, true);
-                            methodHookParam.setResult(false);
-                        }
-                    }
-                }
-            });
-        } catch (XposedHelpers.ClassNotFoundError | NoSuchMethodError  e){
-            printLog("No Such Class com.android.server.am.SmartPowerService");
-        }
-
-        try{
-            // oos15/cos15
-            Method method = XposedUtils.findMethod(XposedHelpers.findClass("com.android.server.am.OplusAppStartupManager",classLoader),"shouldPreventSendReceiverReal",4);
-            XposedBridge.hookMethod(method,new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam methodHookParam) {
-                    if(methodHookParam.args[0] != null && XposedHelpers.getObjectField(methodHookParam.args[0],"intent") != null){
-                        Intent intent = (Intent)XposedHelpers.getObjectField(methodHookParam.args[0],"intent");
-                        if(isFCMIntent(intent) && targetIsAllow(intent.getPackage())){
-                            methodHookParam.setResult(false);
-                        }
-                    }
-                }
-            });
-        } catch (XposedHelpers.ClassNotFoundError | NoSuchMethodError  e) {
-            printLog("No Such Method com.android.server.am.OplusAppStartupManager.shouldPreventSendReceiverReal");
+        } catch (Throwable e) {
+            printLog("hook error isAllowStartService: " + e.getMessage());
         }
     }
 
-    protected void startHookRemovePowerPolicy(){
-        try {
-            // MIUI13
-            Class<?> AutoStartManagerService = XposedHelpers.findClass("com.miui.server.smartpower.SmartPowerPolicyManager",classLoader);
-            XposedUtils.findAndHookMethodAnyParam(AutoStartManagerService,"shouldInterceptService",new XC_MethodHook() {
+    private void hookSmartPowerBroadcast() {
+        Class<?> smartPowerClass = XposedHelpers.findClassIfExists("com.android.server.am.SmartPowerService", classLoader);
+        if (smartPowerClass == null) {
+            printLog("SmartPowerService absent on this ROM; skipped");
+            return;
+        }
+        Method method = XposedUtils.tryFindMethodMostParam(smartPowerClass, "shouldInterceptBroadcast");
+        if (method == null) {
+            printLog("SmartPowerService.shouldInterceptBroadcast absent on this ROM; skipped");
+            return;
+        }
+        printLog("start hook com.android.server.am.SmartPowerService.shouldInterceptBroadcast");
+        XposedBridge.hookMethod(method, new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam methodHookParam) {
+                if (!isUserUnlockedSafe() || methodHookParam.args == null || methodHookParam.args.length < 2 || methodHookParam.args[1] == null) {
+                    return;
+                }
+                Intent intent = getBroadcastRecordIntent(methodHookParam.args[1]);
+                if (!isFCMIntent(intent)) {
+                    return;
+                }
+                String target = extractTarget(intent);
+                if (targetIsAllow(target)) {
+                    markRecentFcmWake(target);
+                    printLog("SmartPowerService.shouldInterceptBroadcast package_name: " + target, true);
+                    methodHookParam.setResult(false);
+                }
+            }
+        });
+    }
 
+    private void hookOplusAppStartup() {
+        Class<?> oplusStartup = XposedHelpers.findClassIfExists("com.android.server.am.OplusAppStartupManager", classLoader);
+        if (oplusStartup == null) {
+            return;
+        }
+        try {
+            Method method = XposedUtils.findMethod(oplusStartup, "shouldPreventSendReceiverReal", 4);
+            if (method == null) {
+                return;
+            }
+            XposedBridge.hookMethod(method, new XC_MethodHook() {
                 @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    Intent intent = (Intent) param.args[0];
-                    if("com.google.firebase.MESSAGING_EVENT".equals(intent.getAction())){
-                        String target = intent.getComponent() == null ? intent.getPackage() : intent.getComponent().getPackageName();
-                        if(targetIsAllow(target)){
-                            printLog("Disable MIUI Intercept: " + target, true);
-                            param.setResult(false);
-                        }
+                protected void beforeHookedMethod(MethodHookParam methodHookParam) {
+                    if (!isUserUnlockedSafe() || methodHookParam.args == null || methodHookParam.args.length < 1 || methodHookParam.args[0] == null) {
+                        return;
+                    }
+                    Intent intent = getBroadcastRecordIntent(methodHookParam.args[0]);
+                    if (isFCMIntent(intent) && targetIsAllow(extractTarget(intent))) {
+                        markRecentFcmWake(extractTarget(intent));
+                        methodHookParam.setResult(false);
                     }
                 }
             });
-        } catch (XposedHelpers.ClassNotFoundError | NoSuchMethodError  e) {
-            printLog("No Such Method com.miui.server.smartpower.SmartPowerPolicyManager.shouldInterceptService");
+        } catch (Throwable e) {
+            printLog("hook error OplusAppStartupManager.shouldPreventSendReceiverReal: " + e.getMessage());
+        }
+    }
+
+    protected void startHookRemovePowerPolicy() {
+        Class<?> policyClass = XposedHelpers.findClassIfExists("com.miui.server.smartpower.SmartPowerPolicyManager", classLoader);
+        if (policyClass == null) {
+            printLog("SmartPowerPolicyManager absent on this ROM; skipped");
+            return;
+        }
+        Method method = XposedUtils.tryFindMethodMostParam(policyClass, "shouldInterceptService");
+        if (method == null) {
+            printLog("SmartPowerPolicyManager.shouldInterceptService absent on this ROM; skipped");
+            return;
+        }
+        XposedBridge.hookMethod(method, new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                if (!isUserUnlockedSafe() || param.args == null || param.args.length < 1 || !(param.args[0] instanceof Intent)) {
+                    return;
+                }
+                Intent intent = (Intent) param.args[0];
+                if ("com.google.firebase.MESSAGING_EVENT".equals(intent.getAction())) {
+                    String target = extractTarget(intent);
+                    if (targetIsAllow(target)) {
+                        printLog("Disable MIUI Intercept: " + target, true);
+                        param.setResult(false);
+                    }
+                }
+            }
+        });
+    }
+
+    private static Intent getBroadcastRecordIntent(Object record) {
+        try {
+            Object intentObj = XposedHelpers.getObjectField(record, "intent");
+            return intentObj instanceof Intent ? (Intent) intentObj : null;
+        } catch (Throwable e) {
+            return null;
         }
     }
 }

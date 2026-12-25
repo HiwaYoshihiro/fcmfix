@@ -4,6 +4,7 @@ import java.lang.reflect.Method;
 import com.kooritea.fcmfix.libxposed.XC_MethodHook;
 import com.kooritea.fcmfix.libxposed.XposedBridge;
 import com.kooritea.fcmfix.libxposed.XposedHelpers;
+import com.kooritea.fcmfix.util.FcmLogic;
 
 public class MiuiLocalNotificationFix extends XposedModule  {
 
@@ -29,11 +30,15 @@ public class MiuiLocalNotificationFix extends XposedModule  {
                 }
             }
             if(targetMethod != null){
+                if(!FcmLogic.isValidLocalNotificationSignature(targetMethod.getParameterTypes(), 3)){
+                    printLog("MiuiLocalNotificationFix signature mismatch for " + targetMethod.getName() + "; skipped");
+                    return;
+                }
                 Method finalTargetMethod = targetMethod;
                 XposedBridge.hookMethod(targetMethod,new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam methodHookParam) {
-                        if(targetIsAllow((String)methodHookParam.args[3])){
+                        if(methodHookParam.args != null && methodHookParam.args.length > 3 && methodHookParam.args[3] instanceof String && targetIsAllow((String)methodHookParam.args[3])){
                             methodHookParam.setResult("isAllowLocalNotification".equals(finalTargetMethod.getName()));
                         }
                     }
