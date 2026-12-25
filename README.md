@@ -1,6 +1,6 @@
-# fcmfix(Android 10-15 )
+# fcmfix (Android 10-17 / HyperOS 4.0)
 
-[![Android CI](https://github.com/kooritea/fcmfix/workflows/Android%20CI/badge.svg)](https://github.com/kooritea/fcmfix/actions)
+[![Android CI](https://github.com/HiwaYoshihiro/fcmfix/workflows/Android%20CI/badge.svg)](https://github.com/HiwaYoshihiro/fcmfix/actions)
 
 让fcm/gcm唤醒未启动的应用进行发送通知  
 
