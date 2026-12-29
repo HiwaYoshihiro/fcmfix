@@ -92,7 +92,7 @@ public final class HyperOsHelper {
             return false;
         }
         int userId = FcmLogic.normalizeUserId(rawUserId);
-        String key = userId + ":" + pkg;
+        String key = FcmLogic.userPkgKey(userId, pkg);
         Integer cached = cachedUids.get(key);
         int uid;
         if (cached != null) {

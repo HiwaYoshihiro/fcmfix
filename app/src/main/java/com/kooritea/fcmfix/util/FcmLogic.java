@@ -227,6 +227,18 @@ public final class FcmLogic {
         return elapsed < 0 || elapsed >= cooldownMs;
     }
 
+    public static boolean shouldDispatchCooldown(long nowMs, Long lastMs, long cooldownMs) {
+        if (lastMs == null || cooldownMs <= 0) {
+            return true;
+        }
+        long elapsed = nowMs - lastMs;
+        return elapsed < 0 || elapsed >= cooldownMs;
+    }
+
+    public static String userPkgKey(int rawUserId, String pkg) {
+        return normalizeUserId(rawUserId) + ":" + pkg;
+    }
+
     public static Set<String> resolvePackagesForUser(Map<Integer, Set<String>> byUser, int userId) {
         if (byUser == null || byUser.isEmpty()) {
             return Collections.emptySet();

@@ -34,6 +34,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import static android.content.Context.NOTIFICATION_SERVICE;
 
@@ -53,6 +56,27 @@ public abstract class XposedModule {
         t.setDaemon(true);
         return t;
     });
+    // Bounded single-thread executors keep DIC/PMS/Greeze/sendBroadcast off system_server locks (AMS).
+    private static final ExecutorService WAKE_EXECUTOR = new ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS,
+            new LinkedBlockingQueue<>(64),
+            r -> {
+                Thread t = new Thread(r, "fcmfix-wake");
+                t.setDaemon(true);
+                return t;
+            },
+            new ThreadPoolExecutor.DiscardOldestPolicy()
+    );
+    private static final ExecutorService LOG_EXECUTOR = new ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS,
+            new LinkedBlockingQueue<>(32),
+            r -> {
+                Thread t = new Thread(r, "fcmfix-log");
+                t.setDaemon(true);
+                return t;
+            },
+            new ThreadPoolExecutor.DiscardOldestPolicy()
+    );
 
     @SuppressLint("StaticFieldLeak")
     protected static volatile Context context = null;
@@ -64,6 +88,7 @@ public abstract class XposedModule {
     private static volatile boolean configLoadQueued = false;
     private static volatile boolean packageUidAsUserResolved = false;
     private static volatile Method getPackageUidAsUserMethod = null;
+    private static volatile boolean userUnlockedCached = false;
 
     // Keep strong reference so SharedPreferences does not GC the listener.
     private static final SharedPreferences.OnSharedPreferenceChangeListener remotePrefsListener =
@@ -89,15 +114,53 @@ public abstract class XposedModule {
     }
 
     protected static boolean isUserUnlockedSafe() {
+        if (userUnlockedCached) {
+            return true;
+        }
         Context ctx = context;
         if (ctx == null) {
             return false;
         }
         try {
             UserManager um = ctx.getSystemService(UserManager.class);
-            return um != null && um.isUserUnlocked();
+            if (um != null && um.isUserUnlocked()) {
+                userUnlockedCached = true;
+                return true;
+            }
+            return false;
         } catch (Throwable e) {
             return false;
+        }
+    }
+
+    protected static void runWakeAsync(Runnable task) {
+        if (task == null) {
+            return;
+        }
+        try {
+            WAKE_EXECUTOR.execute(() -> {
+                try {
+                    task.run();
+                } catch (Throwable e) {
+                    XposedBridge.log("[fcmfix] [" + getSelfPackageName() + "]wake async error: " + e.getMessage());
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void runLogAsync(Runnable task) {
+        if (task == null) {
+            return;
+        }
+        try {
+            LOG_EXECUTOR.execute(() -> {
+                try {
+                    task.run();
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
         }
     }
 
@@ -158,14 +221,17 @@ public abstract class XposedModule {
         String safeText = text == null ? "null" : text;
         Log.d(TAG, safeText);
         if (isDiagnosticsLog && context != null) {
-            Intent log = new Intent("com.kooritea.fcmfix.log");
-            log.putExtra("text", "[" + getSelfPackageName() + "]" + safeText);
-
-            try {
-                context.sendBroadcast(log);
-            } catch (Throwable e) {
-                XposedBridge.log("[fcmfix] [" + getSelfPackageName() + "]" + safeText);
-            }
+            final Context ctx = context;
+            final String selfPkg = getSelfPackageName();
+            runLogAsync(() -> {
+                Intent log = new Intent("com.kooritea.fcmfix.log");
+                log.putExtra("text", "[" + selfPkg + "]" + safeText);
+                try {
+                    ctx.sendBroadcast(log);
+                } catch (Throwable e) {
+                    XposedBridge.log("[fcmfix] [" + selfPkg + "]" + safeText);
+                }
+            });
         } else {
             XposedBridge.log("[fcmfix] [" + getSelfPackageName() + "]" + safeText);
         }

@@ -157,7 +157,8 @@ public class AutoStartFix extends XposedModule {
                             try {
                                 Object uidObj = XposedHelpers.getObjectField(methodHookParam.args[2], "uid");
                                 if (uidObj instanceof Integer) {
-                                    HyperOsHelper.thawUidIfFrozen(classLoader, (Integer) uidObj, "fcmfix");
+                                    final int targetUid = (Integer) uidObj;
+                                    runWakeAsync(() -> HyperOsHelper.thawUidIfFrozen(classLoader, targetUid, "fcmfix"));
                                 }
                             } catch (Throwable ignored) {
                             }

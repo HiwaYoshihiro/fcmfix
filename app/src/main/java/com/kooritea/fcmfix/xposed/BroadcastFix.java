@@ -10,6 +10,7 @@ import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.os.UserHandle;
 
 import androidx.core.app.NotificationCompat;
@@ -25,6 +26,7 @@ import com.kooritea.fcmfix.util.XposedUtils;
 
 import java.lang.reflect.Method;
 import java.util.Arrays;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class BroadcastFix extends XposedModule {
 
@@ -32,6 +34,8 @@ public class BroadcastFix extends XposedModule {
     private static final int OP_POST_NOTIFICATION = 11;
     private static final int REASON_PUSH_MESSAGING = 102;
     private static final long TEMP_ALLOWLIST_DURATION_MS = 20_000L;
+    private static final long TEMP_ALLOWLIST_COOLDOWN_MS = 5_000L;
+    private static final ConcurrentHashMap<String, Long> recentTempAllowlistDispatches = new ConcurrentHashMap<>();
 
     private static volatile boolean tempAllowlistResolved = false;
     private static volatile Method createContextAsUserMethod = null;
@@ -120,13 +124,18 @@ public class BroadcastFix extends XposedModule {
                 if (bOptionsIdx >= 0 && bOptionsIdx < methodHookParam.args.length && methodHookParam.args[bOptionsIdx] instanceof Bundle) {
                     hasTempAllowlist = ((Bundle) methodHookParam.args[bOptionsIdx]).containsKey(EXTRA_TEMP_ALLOWLIST_DURATION);
                 }
-                if (!hasTempAllowlist) {
-                    addTempAllowlistForUser(target, broadcastUserId);
-                }
-
-                markRecentFcmWake(target);
-                HyperOsHelper.thawForPackage(classLoader, context, target, broadcastUserId, "fcmfix");
-                OplusProxyFix.unfreeze(target);
+                final boolean needAllowlist = !hasTempAllowlist;
+                final int targetUserId = broadcastUserId;
+                final String targetPkg = target;
+                markRecentFcmWake(targetPkg);
+                // Never call DeviceIdleController / PackageManager / Greeze synchronously while holding AMS lock.
+                runWakeAsync(() -> {
+                    HyperOsHelper.thawForPackage(classLoader, context, targetPkg, targetUserId, "fcmfix");
+                    if (needAllowlist) {
+                        addTempAllowlistForUser(targetPkg, targetUserId);
+                    }
+                    OplusProxyFix.unfreeze(targetPkg);
+                });
 
                 String suffix = " [user=" + broadcastUserId + "]" + (hadIncludeStopped ? " [already 0x20]" : "");
                 if (getBooleanConfig("includeIceBoxDisableApp", false) && !IceboxUtils.isAppEnabled(context, target)) {
@@ -196,6 +205,11 @@ public class BroadcastFix extends XposedModule {
                 }
             }
         }
+        String key = FcmLogic.userPkgKey(userId, target);
+        long nowMs = SystemClock.elapsedRealtime();
+        if (!FcmLogic.shouldDispatchCooldown(nowMs, recentTempAllowlistDispatches.get(key), TEMP_ALLOWLIST_COOLDOWN_MS)) {
+            return;
+        }
         Class<?> pemClass = powerExemptionManagerClass;
         Method addMethod = addToTempAllowListMethod;
         if (pemClass == null || addMethod == null) {
@@ -213,6 +227,7 @@ public class BroadcastFix extends XposedModule {
             Object pem = userCtx.getSystemService(pemClass);
             if (pem != null) {
                 addMethod.invoke(pem, target, REASON_PUSH_MESSAGING, "fcmfix", TEMP_ALLOWLIST_DURATION_MS);
+                recentTempAllowlistDispatches.put(key, nowMs);
             }
         } catch (Throwable e) {
             printLog("addTempAllowlistForUser error pkg=" + target + " user=" + userId + ": " + e.getMessage());

@@ -206,4 +206,21 @@ public class FcmLogicTest {
                 FcmLogic.resolvePackagesForUser(byUser, -1)
         );
     }
+
+    @Test
+    public void shouldDispatchCooldown_coalescesBurstAndHandlesClockReset() {
+        assertTrue(FcmLogic.shouldDispatchCooldown(10_000L, null, 5_000L));
+        assertTrue(FcmLogic.shouldDispatchCooldown(10_000L, 10_000L, 0L));
+        assertFalse(FcmLogic.shouldDispatchCooldown(10_000L, 10_000L, 5_000L));
+        assertFalse(FcmLogic.shouldDispatchCooldown(14_999L, 10_000L, 5_000L));
+        assertTrue(FcmLogic.shouldDispatchCooldown(15_000L, 10_000L, 5_000L));
+        assertTrue(FcmLogic.shouldDispatchCooldown(9_000L, 10_000L, 5_000L));
+    }
+
+    @Test
+    public void userPkgKey_normalizesNegativeUsers() {
+        assertEquals("0:com.zing.zalo", FcmLogic.userPkgKey(0, "com.zing.zalo"));
+        assertEquals("999:com.zing.zalo", FcmLogic.userPkgKey(999, "com.zing.zalo"));
+        assertEquals("0:com.zing.zalo", FcmLogic.userPkgKey(-1, "com.zing.zalo"));
+    }
 }
